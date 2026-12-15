@@ -157,29 +157,48 @@ describe("MCP route on @modelcontextprotocol/server 2.5.0", () => {
       expect(result).not.toHaveProperty("structuredContent");
     });
 
-    it("insufficient scope", async () => {
-      (resolveMcpToken as any).mockResolvedValue({
-        ok: true,
-        userId: "user-1",
-        scopes: [],
-        tokenName: "test token",
-      });
-      const client = await connect();
-      const result = await client.callTool({
-        name: "add_question",
-        arguments: questionArgs,
-      });
-      await client.close();
+    it.each([
+      ["add_job", "jobs:write", () => handleAddJob],
+      ["add_question", "questions:write", () => handleAddQuestion],
+      ["save_match_result", "jobs:write", () => handleSaveMatchResult],
+    ] as const)(
+      "insufficient scope on %s",
+      async (name, scope, handler) => {
+        (resolveMcpToken as any).mockResolvedValue({
+          ok: true,
+          userId: "user-1",
+          scopes: [],
+          tokenName: "test token",
+        });
+        const args =
+          name === "add_question"
+            ? questionArgs
+            : name === "add_job"
+              ? {
+                  company: "Example Co",
+                  jobTitle: "Engineer",
+                  jobDescription:
+                    "Build and maintain the core platform end to end.",
+                }
+              : {
+                  jobId: "job-1",
+                  matchText:
+                    "SCORES: match=70 recommendation=good\n## Overall Fit",
+                };
+        const client = await connect();
+        const result = await client.callTool({ name, arguments: args });
+        await client.close();
 
-      expect(result.content).toEqual([
-        {
-          type: "text",
-          text: "Insufficient scope. Required: questions:write",
-        },
-      ]);
-      expect(result).not.toHaveProperty("structuredContent");
-      expect(handleAddQuestion).not.toHaveBeenCalled();
-    });
+        expect(result).toEqual({
+          content: [
+            { type: "text", text: `Insufficient scope. Required: ${scope}` },
+          ],
+        });
+        expect(result).not.toHaveProperty("structuredContent");
+        expect(lastToolResult()).not.toHaveProperty("structuredContent");
+        expect(handler()).not.toHaveBeenCalled();
+      },
+    );
 
     it("validation error", async () => {
       const client = await connect();
