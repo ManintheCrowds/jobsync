@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { POST, GET } from "@/app/api/mcp/route";
 import { resolveMcpToken } from "@/lib/mcp/auth";
 import { handleAddJob } from "@/lib/mcp/tools/addJob";
@@ -237,6 +239,121 @@ describe("MCP route on @modelcontextprotocol/server 2.5.0", () => {
     it("answers GET with 405", async () => {
       const res = await GET();
       expect(res.status).toBe(405);
+    });
+  });
+
+
+  describe("request limits (CVE-2026-111768 fix)", () => {
+    const question = {
+      question: "What is a closure?",
+      answer: "A function together with its captured scope.",
+    };
+
+    async function rawCall(body: string, headers: Record<string, string> = {}) {
+      const res = await POST(
+        new Request("http://localhost:3737/api/mcp", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
+            Authorization: "Bearer test-token",
+            ...headers,
+          },
+          body,
+        }),
+      );
+      return { status: res.status, json: JSON.parse(await res.text()) };
+    }
+
+    function questionCall(tags: number) {
+      return JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "add_question",
+          // 3 object keys (question, answer, tags) plus one per tag.
+          arguments: { ...question, tags: Array(tags).fill("tag") },
+        },
+      });
+    }
+
+    beforeEach(() => {
+      (handleAddQuestion as any).mockResolvedValue({
+        content: [{ type: "text", text: "Question created" }],
+      });
+    });
+
+    it("accepts tool arguments with exactly 10,000 elements", async () => {
+      const res = await rawCall(questionCall(9_997));
+      expect(res.status).toBe(200);
+      expect(res.json.result.isError).toBeUndefined();
+      expect(handleAddQuestion).toHaveBeenCalledTimes(1);
+    });
+
+    it("rejects tool arguments with 10,001 elements before the handler", async () => {
+      const res = await rawCall(questionCall(9_998));
+      expect(res.status).toBe(200);
+      expect(res.json.result.isError).toBe(true);
+      expect(res.json.result.content[0].text).toContain(
+        "more than the maximum of 10000 elements",
+      );
+      expect(handleAddQuestion).not.toHaveBeenCalled();
+    });
+
+    it("rejects a request body larger than 4 MiB with 413", async () => {
+      const limit = 4 * 1024 * 1024;
+      const base = JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "add_question",
+          arguments: { ...question, pad: "" },
+        },
+      });
+      const body = base.replace(
+        '"pad":""',
+        `"pad":"${"x".repeat(limit + 1 - base.length)}"`,
+      );
+      expect(Buffer.byteLength(body)).toBe(limit + 1);
+
+      const res = await rawCall(body);
+      expect(res.status).toBe(413);
+      expect(res.json.error.message).toContain(
+        "Request body must not exceed 4194304 bytes",
+      );
+      expect(handleAddQuestion).not.toHaveBeenCalled();
+    });
+
+    it("rejects a body larger than 4 MiB even when Content-Length understates it", async () => {
+      const limit = 4 * 1024 * 1024;
+      const body = JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "add_question",
+          arguments: { ...question, pad: "x".repeat(limit) },
+        },
+      });
+      expect(Buffer.byteLength(body)).toBeGreaterThan(limit);
+
+      const res = await rawCall(body, { "Content-Length": "100" });
+      expect(res.status).toBe(413);
+      expect(handleAddQuestion).not.toHaveBeenCalled();
+    });
+
+    it("keeps both limits set explicitly in the route source", async () => {
+      // The 4 MiB body cap is also the SDK default, so a behavioral test
+      // cannot tell an explicit cap from a removed one. Pin the source so a
+      // later SDK default change cannot silently drop either limit.
+      const source = await readFile(
+        path.resolve(__dirname, "../src/app/api/mcp/route.ts"),
+        "utf8",
+      );
+      expect(source).toMatch(/maxToolInputElements:\s*10_000/);
+      expect(source).toMatch(/maxRequestBodySize:\s*4 \* 1024 \* 1024/);
     });
   });
 });
