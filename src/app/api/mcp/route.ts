@@ -1,5 +1,8 @@
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import {
+  McpServer,
+  WebStandardStreamableHTTPServerTransport,
+} from "@modelcontextprotocol/server";
+import { z } from "zod";
 import { resolveMcpToken } from "@/lib/mcp/auth";
 import {
   McpAddJobInputShape,
@@ -43,10 +46,13 @@ async function handler(req: Request): Promise<Response> {
     { maxToolInputElements: 10_000 },
   );
 
-  server.tool(
+  server.registerTool(
     "add_job",
-    "Add a job application to JobSync. Resolves or creates company, job title, location, and source by name. Returns a transparency report of what was matched vs. created.",
-    McpAddJobInputShape,
+    {
+      description:
+        "Add a job application to JobSync. Resolves or creates company, job title, location, and source by name. Returns a transparency report of what was matched vs. created.",
+      inputSchema: z.object(McpAddJobInputShape),
+    },
     async (rawInput) => {
       if (!auth.scopes.includes("jobs:write")) {
         return {
@@ -71,10 +77,13 @@ async function handler(req: Request): Promise<Response> {
     },
   );
 
-  server.tool(
+  server.registerTool(
     "add_question",
-    "Add an entry to the Question Bank. Resolves or creates tags by name. Returns a transparency report of what was matched vs. created.",
-    McpAddQuestionInputShape,
+    {
+      description:
+        "Add an entry to the Question Bank. Resolves or creates tags by name. Returns a transparency report of what was matched vs. created.",
+      inputSchema: z.object(McpAddQuestionInputShape),
+    },
     async (rawInput) => {
       if (!auth.scopes.includes("questions:write")) {
         return {
@@ -99,10 +108,13 @@ async function handler(req: Request): Promise<Response> {
     },
   );
 
-  server.tool(
+  server.registerTool(
     "save_match_result",
-    "Persist a job-fit match analysis (produced by you, the agent) against a job previously created with add_job. Call this after add_job hands you a match directive.",
-    McpSaveMatchResultInputShape,
+    {
+      description:
+        "Persist a job-fit match analysis (produced by you, the agent) against a job previously created with add_job. Call this after add_job hands you a match directive.",
+      inputSchema: z.object(McpSaveMatchResultInputShape),
+    },
     async (rawInput) => {
       if (!auth.scopes.includes("jobs:write")) {
         return {
