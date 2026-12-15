@@ -1,0 +1,238 @@
+import { POST, GET } from "@/app/api/mcp/route";
+import { resolveMcpToken } from "@/lib/mcp/auth";
+import { handleAddJob } from "@/lib/mcp/tools/addJob";
+import { handleAddQuestion } from "@/lib/mcp/tools/addQuestion";
+import { handleSaveMatchResult } from "@/lib/mcp/tools/saveMatchResult";
+import {
+  Client,
+  StreamableHTTPClientTransport,
+} from "@modelcontextprotocol/client";
+
+vi.mock("@/lib/mcp/auth", () => ({ resolveMcpToken: vi.fn() }));
+vi.mock("@/lib/mcp/tools/addJob", () => ({ handleAddJob: vi.fn() }));
+vi.mock("@/lib/mcp/tools/saveMatchResult", () => ({
+  handleSaveMatchResult: vi.fn(),
+}));
+vi.mock("@/lib/mcp/tools/addQuestion", () => ({
+  handleAddQuestion: vi.fn(),
+}));
+
+// Records every response the route produced so tests can inspect the raw
+// JSON-RPC body, not just what the client hands back.
+const responses: Array<{ status: number; body: string }> = [];
+
+async function connect(extraHeaders: Record<string, string> = {}) {
+  const transport = new StreamableHTTPClientTransport(
+    new URL("http://localhost:3737/api/mcp"),
+    {
+      requestInit: {
+        headers: { Authorization: "Bearer test-token", ...extraHeaders },
+      },
+      fetch: async (input, init) => {
+        const res = await POST(new Request(input, init));
+        responses.push({ status: res.status, body: await res.clone().text() });
+        return res;
+      },
+    },
+  );
+  const client = new Client({ name: "unit-test-client", version: "1.0.0" });
+  await client.connect(transport);
+  return client;
+}
+
+function lastToolResult(): Record<string, unknown> {
+  for (let i = responses.length - 1; i >= 0; i--) {
+    const parsed = JSON.parse(responses[i].body);
+    if (parsed?.result && "content" in parsed.result) return parsed.result;
+  }
+  throw new Error("no tools/call result recorded");
+}
+
+const questionArgs = {
+  question: "What is a closure?",
+  answer: "A function together with its captured scope.",
+};
+
+describe("MCP route on @modelcontextprotocol/server 2.5.0", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    responses.length = 0;
+    process.env.MCP_ENABLED = "true";
+    (resolveMcpToken as any).mockResolvedValue({
+      ok: true,
+      userId: "user-1",
+      scopes: ["jobs:write", "questions:write"],
+      tokenName: "test token",
+    });
+  });
+
+  afterEach(() => {
+    delete process.env.MCP_ENABLED;
+  });
+
+  it("lists the three tools with object input schemas and field descriptions", async () => {
+    const client = await connect();
+    const { tools } = await client.listTools();
+    await client.close();
+
+    expect(tools.map((t) => t.name).sort()).toEqual([
+      "add_job",
+      "add_question",
+      "save_match_result",
+    ]);
+    for (const tool of tools) {
+      expect(tool.inputSchema.type).toBe("object");
+      expect(tool.outputSchema).toBeUndefined();
+      expect(JSON.stringify(tool.inputSchema)).not.toContain("x-mcp-header");
+    }
+    const addJob = tools.find((t) => t.name === "add_job")!;
+    const props = addJob.inputSchema.properties as Record<
+      string,
+      { description?: string }
+    >;
+    expect(props.jobDescription.description).toContain(
+      "complete job posting text",
+    );
+    expect(addJob.description).toContain("Add a job application to JobSync");
+  });
+
+  describe("tool results stay text-only (no structuredContent)", () => {
+    it("add_question success", async () => {
+      (handleAddQuestion as any).mockResolvedValue({
+        content: [{ type: "text", text: "Question created" }],
+      });
+      const client = await connect();
+      const result = await client.callTool({
+        name: "add_question",
+        arguments: questionArgs,
+      });
+      await client.close();
+
+      expect(result).toEqual({
+        content: [{ type: "text", text: "Question created" }],
+      });
+      expect(lastToolResult()).not.toHaveProperty("structuredContent");
+    });
+
+    it("add_job success", async () => {
+      (handleAddJob as any).mockResolvedValue({
+        content: [{ type: "text", text: "Job created (id: job-1)" }],
+      });
+      const client = await connect();
+      const result = await client.callTool({
+        name: "add_job",
+        arguments: {
+          company: "Example Co",
+          jobTitle: "Engineer",
+          jobDescription: "Build and maintain the core platform end to end.",
+        },
+      });
+      await client.close();
+
+      expect(result.content).toEqual([
+        { type: "text", text: "Job created (id: job-1)" },
+      ]);
+      expect(result).not.toHaveProperty("structuredContent");
+    });
+
+    it("save_match_result success", async () => {
+      (handleSaveMatchResult as any).mockResolvedValue({
+        content: [{ type: "text", text: "Match saved for job job-1" }],
+      });
+      const client = await connect();
+      const result = await client.callTool({
+        name: "save_match_result",
+        arguments: {
+          jobId: "job-1",
+          matchText: "SCORES: match=70 recommendation=good\n## Overall Fit",
+        },
+      });
+      await client.close();
+
+      expect(result.content).toEqual([
+        { type: "text", text: "Match saved for job job-1" },
+      ]);
+      expect(result).not.toHaveProperty("structuredContent");
+    });
+
+    it("insufficient scope", async () => {
+      (resolveMcpToken as any).mockResolvedValue({
+        ok: true,
+        userId: "user-1",
+        scopes: [],
+        tokenName: "test token",
+      });
+      const client = await connect();
+      const result = await client.callTool({
+        name: "add_question",
+        arguments: questionArgs,
+      });
+      await client.close();
+
+      expect(result.content).toEqual([
+        {
+          type: "text",
+          text: "Insufficient scope. Required: questions:write",
+        },
+      ]);
+      expect(result).not.toHaveProperty("structuredContent");
+      expect(handleAddQuestion).not.toHaveBeenCalled();
+    });
+
+    it("validation error", async () => {
+      const client = await connect();
+      const result = await client.callTool({
+        name: "add_question",
+        arguments: { question: "What is a closure?", answer: "short" },
+      });
+      await client.close();
+
+      const content = result.content as Array<{ type: string; text: string }>;
+      expect(content).toHaveLength(1);
+      expect(content[0].type).toBe("text");
+      // SDK-level input validation rejects before the handler. On 2.5.0 the
+      // message no longer carries the v1 "MCP error -32602: " prefix.
+      expect(content[0].text).toBe(
+        "Input validation error: Invalid arguments for tool add_question: " +
+          "answer: answer must be at least 10 characters",
+      );
+      expect(result.isError).toBe(true);
+      expect(result).not.toHaveProperty("structuredContent");
+      expect(handleAddQuestion).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("headers", () => {
+    it("ignores an undeclared Mcp-Param-* request header", async () => {
+      (handleAddQuestion as any).mockResolvedValue({
+        content: [{ type: "text", text: "Question created" }],
+      });
+      const client = await connect({ "Mcp-Param-Question": "{not-a-match}" });
+      const result = await client.callTool({
+        name: "add_question",
+        arguments: questionArgs,
+      });
+      await client.close();
+
+      expect(result.content).toEqual([
+        { type: "text", text: "Question created" },
+      ]);
+      expect(handleAddQuestion).toHaveBeenCalledTimes(1);
+    });
+
+    it("still rejects an invalid token with 401 before the transport runs", async () => {
+      (resolveMcpToken as any).mockResolvedValue({
+        ok: false,
+        status: 401,
+        error: "Invalid token",
+      });
+      await expect(connect()).rejects.toThrow();
+      expect(responses.at(-1)?.status).toBe(401);
+    });
+
+    it("answers GET with 405", async () => {
+      const res = await GET();
+      expect(res.status).toBe(405);
+    });
+  });
+});
