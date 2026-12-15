@@ -190,8 +190,12 @@ describe("MCP route on @modelcontextprotocol/server 2.5.0", () => {
       const content = result.content as Array<{ type: string; text: string }>;
       expect(content).toHaveLength(1);
       expect(content[0].type).toBe("text");
-      // SDK-level input validation rejects before the handler. On 2.5.0 the
-      // message no longer carries the v1 "MCP error -32602: " prefix.
+      // SDK-level input validation rejects before the handler. Compared with
+      // SDK 1.32.1, the 2.5.0 text changed in two ways: the
+      // "MCP error -32602: " prefix is gone, and each issue is written
+      // "field: msg" instead of "msg at field" (several issues are joined
+      // with ", " instead of newlines). Andre accepted the new text on
+      // Dec 14, 2026; see the README MCP section.
       expect(content[0].text).toBe(
         "Input validation error: Invalid arguments for tool add_question: " +
           "answer: answer must be at least 10 characters",
