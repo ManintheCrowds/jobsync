@@ -424,4 +424,47 @@ describe("MCP route on @modelcontextprotocol/server 2.5.0", () => {
       expect(source).toMatch(/maxRequestBodySize:\s*4 \* 1024 \* 1024/);
     });
   });
+
+
+
+  describe("unknown tool", () => {
+    it("returns a JSON-RPC -32602 error instead of an isError result", async () => {
+      // SDK 1.32.1 answered an unknown tool with a tool result
+      // { isError: true, content: "MCP error -32602: Tool <name> not found" }.
+      // SDK 2.5.0 answers with a JSON-RPC error instead. See the README
+      // MCP section.
+      const res = await POST(
+        new Request("http://localhost:3737/api/mcp", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
+            Authorization: "Bearer test-token",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 7,
+            method: "tools/call",
+            params: { name: "no_such_tool", arguments: {} },
+          }),
+        }),
+      );
+      expect(res.status).toBe(200);
+      const json = JSON.parse(await res.text());
+      expect(json).toEqual({
+        jsonrpc: "2.0",
+        id: 7,
+        error: { code: -32602, message: "Tool no_such_tool not found" },
+      });
+      expect(json).not.toHaveProperty("result");
+    });
+
+    it("surfaces the unknown-tool error as a rejected client call", async () => {
+      const client = await connect();
+      await expect(
+        client.callTool({ name: "no_such_tool", arguments: {} }),
+      ).rejects.toMatchObject({ code: -32602 });
+      await client.close();
+    });
+  });
 });

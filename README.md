@@ -177,9 +177,10 @@ Clients that support `streamable-http` natively can connect directly without `mc
 
 #### Error responses since MCP SDK 2.5.0
 
-JobSync uses `@modelcontextprotocol/server` 2.5.0. One error response differs from the previous SDK (1.32.1):
+JobSync uses `@modelcontextprotocol/server` 2.5.0. Two error responses differ from the previous SDK (1.32.1):
 
 - **Invalid tool arguments.** The call still returns a tool result with `isError: true`, but the text changed in two ways. The `MCP error -32602: ` prefix is gone. Each issue is now written `field: msg` instead of `msg at field`, and several issues are joined with `, ` instead of newlines. For example, `MCP error -32602: Input validation error: Invalid arguments for tool add_question: answer must be at least 10 characters at answer` is now `Input validation error: Invalid arguments for tool add_question: answer: answer must be at least 10 characters`. Clients that match on the old prefix or the `at field` form need updating.
+- **Unknown tool.** A `tools/call` for a tool that does not exist used to return a tool result with `isError: true` (`MCP error -32602: Tool <name> not found`). It now returns a JSON-RPC error with code `-32602` and message `Tool <name> not found`, so clients should handle a protocol error rather than an `isError` result.
 
 
 ## Contributing
