@@ -224,6 +224,74 @@ describe("MCP route on @modelcontextprotocol/server 2.5.0", () => {
         { type: "text", text: "Question created" },
       ]);
       expect(handleAddQuestion).toHaveBeenCalledTimes(1);
+      // The header must not replace the body argument.
+      expect(handleAddQuestion).toHaveBeenCalledWith(
+        questionArgs,
+        "user-1",
+        "test token",
+      );
+    });
+
+    it("does not let an Mcp-Param-* header override a tool argument", async () => {
+      (handleAddQuestion as any).mockResolvedValue({
+        content: [{ type: "text", text: "Question created" }],
+      });
+      const client = await connect({
+        "Mcp-Param-Question": "INJECTED",
+        "Mcp-Param-Answer": "=?base64?SU5KRUNURUQ=?=",
+      });
+      await client.callTool({ name: "add_question", arguments: questionArgs });
+      await client.close();
+
+      expect(handleAddQuestion).toHaveBeenCalledTimes(1);
+      const received = (handleAddQuestion as any).mock.calls[0][0];
+      expect(received).toEqual(questionArgs);
+      expect(JSON.stringify(received)).not.toContain("INJECTED");
+    });
+
+    it("does not let an Mcp-Param-* header grant a missing scope", async () => {
+      (resolveMcpToken as any).mockResolvedValue({
+        ok: true,
+        userId: "user-1",
+        scopes: [],
+        tokenName: "test token",
+      });
+      const client = await connect({
+        "Mcp-Param-Scopes": "questions:write",
+        "Mcp-Param-UserId": "user-2",
+      });
+      const result = await client.callTool({
+        name: "add_question",
+        arguments: questionArgs,
+      });
+      await client.close();
+
+      expect(result.content).toEqual([
+        {
+          type: "text",
+          text: "Insufficient scope. Required: questions:write",
+        },
+      ]);
+      expect(handleAddQuestion).not.toHaveBeenCalled();
+    });
+
+    it("does not let an Mcp-Param-* header override save_match_result arguments", async () => {
+      (handleSaveMatchResult as any).mockResolvedValue({
+        content: [{ type: "text", text: "Match saved for job job-1" }],
+      });
+      const args = {
+        jobId: "job-1",
+        matchText: "SCORES: match=70 recommendation=good\n## Overall Fit",
+      };
+      const client = await connect({ "Mcp-Param-JobId": "job-evil" });
+      await client.callTool({ name: "save_match_result", arguments: args });
+      await client.close();
+
+      expect(handleSaveMatchResult).toHaveBeenCalledWith(
+        args,
+        "user-1",
+        "test token",
+      );
     });
 
     it("still rejects an invalid token with 401 before the transport runs", async () => {
